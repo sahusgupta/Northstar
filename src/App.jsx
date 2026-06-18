@@ -34,6 +34,24 @@ const VIEW_META = {
     description: "Tasks in this class."
   }
 };
+const PAGE_META = {
+  tasks: {
+    label: "Tasks",
+    description: "Capture assignments, filter by class, and keep the list moving."
+  },
+  planning: {
+    label: "Planning",
+    description: "Forecast the week, plan today, and run focused work sessions."
+  },
+  grades: {
+    label: "Grades",
+    description: "Track class averages from your scores."
+  },
+  settings: {
+    label: "Settings",
+    description: "Connect Canvas, manage backups, and reset local data."
+  }
+};
 const PRIORITY_META = {
   high: { label: "High", weight: 0, className: "priority-high" },
   medium: { label: "Medium", weight: 1, className: "priority-medium" },
@@ -58,6 +76,7 @@ export default function App() {
   const [canvasImporting, setCanvasImporting] = useState(false);
   const [gradeDraft, setGradeDraft] = useState({ projectId: INBOX_PROJECT_ID, name: "", score: "", possible: "" });
   const [focusTimer, setFocusTimer] = useState({ taskId: "", secondsLeft: FOCUS_DURATION_SECONDS, running: false });
+  const [activePage, setActivePage] = useState(getInitialPage);
   const [toasts, setToasts] = useState([]);
   const importInputRef = useRef(null);
   const canvasFileInputRef = useRef(null);
@@ -75,10 +94,27 @@ export default function App() {
   const completedCount = appState.tasks.filter((task) => task.completed).length;
   const emptyState = getEmptyStateCopy(appState.preferences, appState.projects);
   const showCompletedDisabled = appState.preferences.view === "completed";
+  const activePageMeta = PAGE_META[activePage] ?? PAGE_META.tasks;
 
   useEffect(() => {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
   }, [appState]);
+
+  useEffect(() => {
+    function handleHashChange() {
+      setActivePage(getPageFromHash());
+    }
+
+    window.addEventListener("hashchange", handleHashChange);
+    return () => window.removeEventListener("hashchange", handleHashChange);
+  }, []);
+
+  useEffect(() => {
+    const nextHash = `#/${activePage}`;
+    if (window.location.hash !== nextHash) {
+      window.history.replaceState(null, "", nextHash);
+    }
+  }, [activePage]);
 
   useEffect(() => {
     const url = canvasCalendarUrl.trim();
@@ -207,10 +243,12 @@ export default function App() {
   }
 
   function setView(view) {
+    setActivePage("tasks");
     updatePreferences({ view });
   }
 
   function selectProject(projectId) {
+    setActivePage("tasks");
     updatePreferences({
       view: "project",
       activeProjectId: projectId
@@ -721,13 +759,12 @@ export default function App() {
     <>
       <div className="app-shell">
         <AppSidebar
+          activePage={activePage}
           onCreateProject={openProjectModal}
           onChangeProjectColor={updateProjectColor}
           onDeleteProject={deleteProject}
-          onExport={exportState}
-          onImport={() => importInputRef.current?.click()}
-          onReset={resetAllData}
           onSelectProject={selectProject}
+          onSetPage={setActivePage}
           onSetView={setView}
           preferences={appState.preferences}
           projectCounts={projectCounts}
@@ -740,159 +777,67 @@ export default function App() {
           <header className="workspace-header surface">
             <div>
               <p className="eyebrow">{formatters.longDate.format(new Date())}</p>
-              <h2>{activeViewMeta.label}</h2>
-              <p className="section-copy">{activeViewMeta.description}</p>
-            </div>
-
-            <div className="toolbar">
-              <label className="search-field" htmlFor="searchInput">
-                <span className="sr-only">Search tasks</span>
-                <input
-                  id="searchInput"
-                  type="search"
-                  placeholder="Search tasks or classes"
-                  value={appState.preferences.search}
-                  onChange={(event) => updatePreferences({ search: event.target.value })}
-                />
-              </label>
-
-              <label className="sort-field" htmlFor="sortSelect">
-                <span>Sort</span>
-                <select
-                  id="sortSelect"
-                  value={appState.preferences.sort}
-                  onChange={(event) => updatePreferences({ sort: event.target.value })}
-                >
-                  <option value="dueAsc">Due soonest</option>
-                  <option value="priority">Priority</option>
-                  <option value="recent">Recently updated</option>
-                  <option value="alpha">Alphabetical</option>
-                </select>
-              </label>
-
-              <button className="primary-button" type="button" onClick={() => openTaskDrawer()}>New task</button>
+              <h2>{activePage === "tasks" ? activeViewMeta.label : activePageMeta.label}</h2>
+              <p className="section-copy">{activePage === "tasks" ? activeViewMeta.description : activePageMeta.description}</p>
             </div>
           </header>
 
-          <CanvasSetup
-            canvasCalendarUrl={canvasCalendarUrl}
-            canvasImporting={canvasImporting}
-            defaultOpen={stats.totalTasks === 0}
-            onFileImport={() => canvasFileInputRef.current?.click()}
-            onImportUrl={importCanvasFromUrl}
-            onUrlChange={setCanvasCalendarUrl}
-          />
+          {activePage === "tasks" ? (
+            <TasksPage
+              appState={appState}
+              completedCount={completedCount}
+              emptyState={emptyState}
+              onClearCompleted={clearCompletedTasks}
+              onCreateTask={openTaskDrawer}
+              onDeleteTask={deleteTask}
+              onQuickAdd={handleQuickAdd}
+              onQuickDraftChange={setQuickDraft}
+              onToggleCompletedFilter={() => updatePreferences({ includeCompleted: !appState.preferences.includeCompleted })}
+              onToggleTask={toggleTask}
+              onUpdatePreferences={updatePreferences}
+              quickDraft={quickDraft}
+              showCompletedDisabled={showCompletedDisabled}
+              visibleTasks={visibleTasks}
+            />
+          ) : null}
 
-          <section className="quick-entry surface">
-            <form className="quick-entry-form" onSubmit={handleQuickAdd}>
-              <div className="input-stack grow">
-                <label htmlFor="quickTitle">Quick add</label>
-                <input
-                  id="quickTitle"
-                  type="text"
-                  maxLength="120"
-                  placeholder="Read bio chapter due Friday 45m high"
-                  required
-                  value={quickDraft.title}
-                  onChange={(event) => setQuickDraft((current) => ({ ...current, title: event.target.value }))}
-                />
-              </div>
+          {activePage === "planning" ? (
+            <PlanningPage
+              focusTask={focusTask}
+              focusTimer={focusTimer}
+              onAllocatePlan={allocateDailyPlan}
+              onPauseFocus={pauseFocusTimer}
+              onResetFocus={resetFocusTimer}
+              onStartFocus={startFocusTimer}
+              plannedTasks={plannedTasks}
+              workloadForecast={workloadForecast}
+            />
+          ) : null}
 
-              <div className="input-stack">
-                <label htmlFor="quickDueDate">Due</label>
-                <input
-                  id="quickDueDate"
-                  type="date"
-                  value={quickDraft.dueDate}
-                  onChange={(event) => setQuickDraft((current) => ({ ...current, dueDate: event.target.value }))}
-                />
-              </div>
+          {activePage === "grades" ? (
+            <GradesPage
+              gradeDraft={gradeDraft}
+              gradeItems={appState.gradeItems}
+              gradeSummaries={gradeSummaries}
+              onDeleteGrade={deleteGradeItem}
+              onSubmitGrade={submitGradeForm}
+              onUpdateGradeDraft={updateGradeDraft}
+              projects={appState.projects}
+            />
+          ) : null}
 
-              <button className="primary-button" type="submit">Add</button>
-              <button
-                className="ghost-button"
-                type="button"
-                onClick={() =>
-                  openTaskDrawer(null, {
-                    title: quickDraft.title.trim(),
-                    notes: "",
-                    dueDate: quickDraft.dueDate,
-                    plannedDate: "",
-                    estimatedMinutes: DEFAULT_TASK_ESTIMATE,
-                    priority: "medium",
-                    projectId: getSuggestedProjectId(appState.preferences, appState.projects)
-                  })
-                }
-              >
-                More details
-              </button>
-            </form>
-          </section>
-
-          <PlanningTools
-            focusTask={focusTask}
-            focusTimer={focusTimer}
-            gradeDraft={gradeDraft}
-            gradeItems={appState.gradeItems}
-            gradeSummaries={gradeSummaries}
-            onAllocatePlan={allocateDailyPlan}
-            onDeleteGrade={deleteGradeItem}
-            onPauseFocus={pauseFocusTimer}
-            onResetFocus={resetFocusTimer}
-            onStartFocus={startFocusTimer}
-            onSubmitGrade={submitGradeForm}
-            onUpdateGradeDraft={updateGradeDraft}
-            plannedTasks={plannedTasks}
-            projects={appState.projects}
-            workloadForecast={workloadForecast}
-          />
-
-          <section className="surface task-panel">
-            <div className="panel-heading task-panel-heading">
-              <div>
-                <p className="panel-kicker">Task list</p>
-                <h3>{visibleTasks.length} {visibleTasks.length === 1 ? "task" : "tasks"}</h3>
-              </div>
-
-              <div className="task-panel-actions">
-                <button
-                  className="ghost-button"
-                  type="button"
-                  disabled={showCompletedDisabled}
-                  onClick={() => updatePreferences({ includeCompleted: !appState.preferences.includeCompleted })}
-                >
-                  {showCompletedDisabled
-                    ? "Completed only"
-                    : appState.preferences.includeCompleted
-                      ? "Hide completed"
-                      : "Show completed"}
-                </button>
-                <button className="ghost-button" type="button" disabled={completedCount === 0} onClick={clearCompletedTasks}>Clear completed</button>
-              </div>
-            </div>
-
-            {visibleTasks.length > 0 ? (
-              <div className="task-list">
-                {visibleTasks.map((task) => (
-                  <TaskCard
-                    key={task.id}
-                    onDelete={deleteTask}
-                    onEdit={openTaskDrawer}
-                    onToggle={toggleTask}
-                    project={appState.projects.find((item) => item.id === task.projectId) ?? null}
-                    task={task}
-                  />
-                ))}
-              </div>
-            ) : (
-              <div className="empty-state">
-                <p className="empty-kicker">Nothing here yet</p>
-                <h4>{emptyState.title}</h4>
-                <p>{emptyState.copy}</p>
-                <button className="primary-button" type="button" onClick={() => openTaskDrawer()}>Create a task</button>
-              </div>
-            )}
-          </section>
+          {activePage === "settings" ? (
+            <SettingsPage
+              canvasCalendarUrl={canvasCalendarUrl}
+              canvasImporting={canvasImporting}
+              onCanvasFileImport={() => canvasFileInputRef.current?.click()}
+              onCanvasImportUrl={importCanvasFromUrl}
+              onCanvasUrlChange={setCanvasCalendarUrl}
+              onExport={exportState}
+              onImport={() => importInputRef.current?.click()}
+              onReset={resetAllData}
+            />
+          ) : null}
         </main>
       </div>
 
@@ -943,14 +888,207 @@ export default function App() {
   );
 }
 
+function TasksPage({
+  appState,
+  completedCount,
+  emptyState,
+  onClearCompleted,
+  onCreateTask,
+  onDeleteTask,
+  onQuickAdd,
+  onQuickDraftChange,
+  onToggleCompletedFilter,
+  onToggleTask,
+  onUpdatePreferences,
+  quickDraft,
+  showCompletedDisabled,
+  visibleTasks
+}) {
+  return (
+    <>
+      <section className="quick-entry surface">
+        <form className="quick-entry-form" onSubmit={onQuickAdd}>
+          <div className="input-stack grow">
+            <label htmlFor="quickTitle">Quick add</label>
+            <input
+              id="quickTitle"
+              type="text"
+              maxLength="120"
+              placeholder="Read bio chapter due Friday 45m high"
+              required
+              value={quickDraft.title}
+              onChange={(event) => onQuickDraftChange((current) => ({ ...current, title: event.target.value }))}
+            />
+          </div>
+
+          <div className="input-stack">
+            <label htmlFor="quickDueDate">Due</label>
+            <input
+              id="quickDueDate"
+              type="date"
+              value={quickDraft.dueDate}
+              onChange={(event) => onQuickDraftChange((current) => ({ ...current, dueDate: event.target.value }))}
+            />
+          </div>
+
+          <button className="primary-button" type="submit">Add</button>
+          <button
+            className="ghost-button"
+            type="button"
+            onClick={() =>
+              onCreateTask(null, {
+                title: quickDraft.title.trim(),
+                notes: "",
+                dueDate: quickDraft.dueDate,
+                plannedDate: "",
+                estimatedMinutes: DEFAULT_TASK_ESTIMATE,
+                priority: "medium",
+                projectId: getSuggestedProjectId(appState.preferences, appState.projects)
+              })
+            }
+          >
+            More details
+          </button>
+        </form>
+      </section>
+
+      <section className="surface task-panel">
+        <div className="panel-heading task-panel-heading">
+          <div>
+            <p className="panel-kicker">Task list</p>
+            <h3>{visibleTasks.length} {visibleTasks.length === 1 ? "task" : "tasks"}</h3>
+          </div>
+
+          <div className="toolbar">
+            <label className="search-field" htmlFor="searchInput">
+              <span className="sr-only">Search tasks</span>
+              <input
+                id="searchInput"
+                type="search"
+                placeholder="Search tasks or classes"
+                value={appState.preferences.search}
+                onChange={(event) => onUpdatePreferences({ search: event.target.value })}
+              />
+            </label>
+
+            <label className="sort-field" htmlFor="sortSelect">
+              <span>Sort</span>
+              <select
+                id="sortSelect"
+                value={appState.preferences.sort}
+                onChange={(event) => onUpdatePreferences({ sort: event.target.value })}
+              >
+                <option value="dueAsc">Due soonest</option>
+                <option value="priority">Priority</option>
+                <option value="recent">Recently updated</option>
+                <option value="alpha">Alphabetical</option>
+              </select>
+            </label>
+
+            <button
+              className="ghost-button"
+              type="button"
+              disabled={showCompletedDisabled}
+              onClick={onToggleCompletedFilter}
+            >
+              {showCompletedDisabled
+                ? "Completed only"
+                : appState.preferences.includeCompleted
+                  ? "Hide completed"
+                  : "Show completed"}
+            </button>
+            <button className="ghost-button" type="button" disabled={completedCount === 0} onClick={onClearCompleted}>Clear completed</button>
+            <button className="primary-button" type="button" onClick={() => onCreateTask()}>New task</button>
+          </div>
+        </div>
+
+        {visibleTasks.length > 0 ? (
+          <div className="task-list">
+            {visibleTasks.map((task) => (
+              <TaskCard
+                key={task.id}
+                onDelete={onDeleteTask}
+                onEdit={onCreateTask}
+                onToggle={onToggleTask}
+                project={appState.projects.find((item) => item.id === task.projectId) ?? null}
+                task={task}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="empty-state">
+            <p className="empty-kicker">Nothing here yet</p>
+            <h4>{emptyState.title}</h4>
+            <p>{emptyState.copy}</p>
+            <button className="primary-button" type="button" onClick={() => onCreateTask()}>Create a task</button>
+          </div>
+        )}
+      </section>
+    </>
+  );
+}
+
+function PlanningPage({ focusTask, focusTimer, onAllocatePlan, onPauseFocus, onResetFocus, onStartFocus, plannedTasks, workloadForecast }) {
+  return (
+    <div className="page-grid">
+      <WorkloadForecast forecast={workloadForecast} />
+      <DailyPlan plannedTasks={plannedTasks} onAllocatePlan={onAllocatePlan} />
+      <FocusTimer focusTask={focusTask} focusTimer={focusTimer} onPause={onPauseFocus} onReset={onResetFocus} onStart={onStartFocus} />
+    </div>
+  );
+}
+
+function GradesPage({ gradeDraft, gradeItems, gradeSummaries, onDeleteGrade, onSubmitGrade, onUpdateGradeDraft, projects }) {
+  return (
+    <GradeTracker
+      gradeDraft={gradeDraft}
+      gradeItems={gradeItems}
+      gradeSummaries={gradeSummaries}
+      onDeleteGrade={onDeleteGrade}
+      onSubmitGrade={onSubmitGrade}
+      onUpdateGradeDraft={onUpdateGradeDraft}
+      projects={projects}
+    />
+  );
+}
+
+function SettingsPage({ canvasCalendarUrl, canvasImporting, onCanvasFileImport, onCanvasImportUrl, onCanvasUrlChange, onExport, onImport, onReset }) {
+  return (
+    <>
+      <CanvasSetup
+        canvasCalendarUrl={canvasCalendarUrl}
+        canvasImporting={canvasImporting}
+        defaultOpen
+        onFileImport={onCanvasFileImport}
+        onImportUrl={onCanvasImportUrl}
+        onUrlChange={onCanvasUrlChange}
+      />
+
+      <section className="surface settings-panel">
+        <div className="panel-heading">
+          <div>
+            <p className="panel-kicker">Data</p>
+            <h3>Backup</h3>
+            <p className="section-copy">Export a local backup, import one later, or clear this browser.</p>
+          </div>
+        </div>
+        <div className="settings-actions">
+          <button className="ghost-button" type="button" onClick={onExport}>Export data</button>
+          <button className="ghost-button" type="button" onClick={onImport}>Import data</button>
+          <button className="ghost-button danger-button" type="button" onClick={onReset}>Reset everything</button>
+        </div>
+      </section>
+    </>
+  );
+}
+
 function AppSidebar({
+  activePage,
   onChangeProjectColor,
   onCreateProject,
   onDeleteProject,
-  onExport,
-  onImport,
-  onReset,
   onSelectProject,
+  onSetPage,
   onSetView,
   preferences,
   projectCounts,
@@ -971,7 +1109,24 @@ function AppSidebar({
         <SummaryCard label="Done" value={stats.completedTasks} />
       </section>
 
+      <nav className="page-list" aria-label="Main pages">
+        {Object.entries(PAGE_META).map(([pageId, meta]) => (
+          <button
+            key={pageId}
+            className={`view-button ${activePage === pageId ? "active" : ""}`}
+            type="button"
+            aria-pressed={activePage === pageId}
+            onClick={() => onSetPage(pageId)}
+          >
+            <span className="button-line">
+              <span>{meta.label}</span>
+            </span>
+          </button>
+        ))}
+      </nav>
+
       <nav className="view-list" aria-label="Task views">
+        <p className="panel-kicker">Task views</p>
         {Object.entries(VIEW_META)
           .filter(([viewId]) => viewId !== "project")
           .map(([viewId, meta]) => (
@@ -1003,17 +1158,6 @@ function AppSidebar({
               project={project}
             />
           ))}
-        </div>
-      </section>
-
-      <section className="panel-block utility-block">
-        <div className="panel-heading">
-          <h2>Backup</h2>
-        </div>
-        <div className="utility-actions compact-actions">
-          <button className="ghost-button full-width" type="button" onClick={onExport}>Export</button>
-          <button className="ghost-button full-width" type="button" onClick={onImport}>Import</button>
-          <button className="ghost-button full-width danger-button" type="button" onClick={onReset}>Reset</button>
         </div>
       </section>
     </aside>
@@ -1048,50 +1192,6 @@ function CanvasSetup({ canvasCalendarUrl, canvasImporting, defaultOpen, onFileIm
             Import link
           </button>
         </div>
-      </div>
-    </details>
-  );
-}
-
-function PlanningTools({
-  focusTask,
-  focusTimer,
-  gradeDraft,
-  gradeItems,
-  gradeSummaries,
-  onAllocatePlan,
-  onDeleteGrade,
-  onPauseFocus,
-  onResetFocus,
-  onStartFocus,
-  onSubmitGrade,
-  onUpdateGradeDraft,
-  plannedTasks,
-  projects,
-  workloadForecast
-}) {
-  return (
-    <details className="planning-panel surface" open>
-      <summary>
-        <div>
-          <h3>Planning</h3>
-          <p className="section-copy">Forecast workload, plan today, track grades, and run a focus session.</p>
-        </div>
-      </summary>
-
-      <div className="planning-grid">
-        <WorkloadForecast forecast={workloadForecast} />
-        <DailyPlan plannedTasks={plannedTasks} onAllocatePlan={onAllocatePlan} />
-        <FocusTimer focusTask={focusTask} focusTimer={focusTimer} onPause={onPauseFocus} onReset={onResetFocus} onStart={onStartFocus} />
-        <GradeTracker
-          gradeDraft={gradeDraft}
-          gradeItems={gradeItems}
-          gradeSummaries={gradeSummaries}
-          onDeleteGrade={onDeleteGrade}
-          onSubmitGrade={onSubmitGrade}
-          onUpdateGradeDraft={onUpdateGradeDraft}
-          projects={projects}
-        />
       </div>
     </details>
   );
@@ -1504,6 +1604,15 @@ function loadState() {
     console.warn("Could not load saved state.", error);
     return buildDefaultState();
   }
+}
+
+function getInitialPage() {
+  return getPageFromHash();
+}
+
+function getPageFromHash() {
+  const page = window.location.hash.replace(/^#\/?/, "");
+  return Object.prototype.hasOwnProperty.call(PAGE_META, page) ? page : "tasks";
 }
 
 function loadCanvasCalendarUrl() {

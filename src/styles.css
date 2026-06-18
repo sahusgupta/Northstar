@@ -190,6 +190,7 @@ select:focus-visible {
   color: var(--muted);
 }
 
+.page-list,
 .view-list,
 .project-list,
 .utility-actions,
@@ -338,7 +339,7 @@ select:focus-visible {
 
 .workspace-header,
 .setup-panel,
-.planning-panel,
+.settings-panel,
 .quick-entry,
 .task-panel {
   padding: 16px;
@@ -352,8 +353,7 @@ select:focus-visible {
   gap: 20px;
 }
 
-.setup-panel summary,
-.planning-panel summary {
+.setup-panel summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -362,13 +362,11 @@ select:focus-visible {
   list-style: none;
 }
 
-.setup-panel summary::-webkit-details-marker,
-.planning-panel summary::-webkit-details-marker {
+.setup-panel summary::-webkit-details-marker {
   display: none;
 }
 
-.setup-panel summary::after,
-.planning-panel summary::after {
+.setup-panel summary::after {
   content: "+";
   display: inline-grid;
   place-items: center;
@@ -380,16 +378,14 @@ select:focus-visible {
   font-weight: 700;
 }
 
-.setup-panel[open] summary::after,
-.planning-panel[open] summary::after {
+.setup-panel[open] summary::after {
   content: "-";
 }
 
-.planning-grid {
+.page-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
-  margin-top: 12px;
 }
 
 .tool-panel {
@@ -496,6 +492,13 @@ select:focus-visible {
 
 .grade-row {
   font-size: 0.86rem;
+}
+
+.settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
 }
 
 .workspace-header h2 {
@@ -895,7 +898,7 @@ select:focus-visible {
     position: static;
   }
 
-  .planning-grid {
+  .page-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -910,7 +913,7 @@ select:focus-visible {
   .sidebar,
   .workspace-header,
   .setup-panel,
-  .planning-panel,
+  .settings-panel,
   .quick-entry,
   .task-panel,
   .modal-card,
@@ -926,7 +929,7 @@ select:focus-visible {
   .canvas-import,
   .setup-actions,
   .quick-entry-form,
-  .planning-grid,
+  .page-grid,
   .grade-form,
   .drawer-grid,
   .task-topline,

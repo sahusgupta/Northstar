@@ -26,6 +26,7 @@ The production output is written to `dist/`.
 ## Features
 
 - Quick-add capture for fast task entry
+- Separate pages for Tasks, Planning, Grades, and Settings
 - Natural-language quick add for due dates, priority, class, and estimated effort
 - Canvas calendar import from a feed link or downloaded `.ics` file
 - Automatic class grouping and color coding for Canvas tasks
