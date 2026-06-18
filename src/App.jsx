@@ -4,6 +4,8 @@ const STORAGE_KEY = "northstar::state";
 const LEGACY_STORAGE_KEY = "northstar-todo::state";
 const CANVAS_URL_STORAGE_KEY = "northstar::canvasCalendarUrl";
 const INBOX_PROJECT_ID = "project-inbox";
+const DEFAULT_TASK_ESTIMATE = 45;
+const FOCUS_DURATION_SECONDS = 25 * 60;
 const PROJECT_COLORS = ["#0f8a7b", "#f07b57", "#e4aa47", "#355c7d", "#7a9e7e", "#cf6f6f", "#4f6fd8", "#b45f93"];
 const CANVAS_CLASS_PROJECT_PREFIX = "canvas-class:";
 const VIEW_META = {
@@ -54,6 +56,8 @@ export default function App() {
   const [projectName, setProjectName] = useState("");
   const [canvasCalendarUrl, setCanvasCalendarUrl] = useState(loadCanvasCalendarUrl);
   const [canvasImporting, setCanvasImporting] = useState(false);
+  const [gradeDraft, setGradeDraft] = useState({ projectId: INBOX_PROJECT_ID, name: "", score: "", possible: "" });
+  const [focusTimer, setFocusTimer] = useState({ taskId: "", secondsLeft: FOCUS_DURATION_SECONDS, running: false });
   const [toasts, setToasts] = useState([]);
   const importInputRef = useRef(null);
   const canvasFileInputRef = useRef(null);
@@ -64,8 +68,10 @@ export default function App() {
   const projectCounts = countOpenTasksByProject(appState.tasks);
   const activeViewMeta = getActiveViewMeta(appState.preferences, appState.projects);
   const visibleTasks = getVisibleTasks(appState.tasks, appState.preferences, appState.projects);
-  const focusTask = getNextTask(appState.tasks);
-  const completionRate = stats.totalTasks === 0 ? 0 : Math.round((stats.completedTasks / stats.totalTasks) * 100);
+  const plannedTasks = getPlannedTasks(appState.tasks);
+  const workloadForecast = getWorkloadForecast(appState.tasks);
+  const gradeSummaries = getGradeSummaries(appState.gradeItems, appState.projects);
+  const focusTask = getFocusTask(appState.tasks, focusTimer.taskId);
   const completedCount = appState.tasks.filter((task) => task.completed).length;
   const emptyState = getEmptyStateCopy(appState.preferences, appState.projects);
   const showCompletedDisabled = appState.preferences.view === "completed";
@@ -91,6 +97,36 @@ export default function App() {
       document.body.classList.remove("overlay-open");
     };
   }, [overlayOpen]);
+
+  useEffect(() => {
+    if (!focusTimer.running) {
+      return undefined;
+    }
+
+    const interval = window.setInterval(() => {
+      setFocusTimer((current) => {
+        if (!current.running) {
+          return current;
+        }
+
+        if (current.secondsLeft <= 1) {
+          showToast("Focus session complete.");
+          return {
+            ...current,
+            secondsLeft: 0,
+            running: false
+          };
+        }
+
+        return {
+          ...current,
+          secondsLeft: current.secondsLeft - 1
+        };
+      });
+    }, 1000);
+
+    return () => window.clearInterval(interval);
+  }, [focusTimer.running]);
 
   useEffect(() => {
     if (!overlayOpen) {
@@ -183,7 +219,13 @@ export default function App() {
 
   function handleQuickAdd(event) {
     event.preventDefault();
-    const title = quickDraft.title.trim();
+    const parsed = parseNaturalTaskInput(
+      quickDraft.title,
+      appState.projects,
+      getSuggestedProjectId(appState.preferences, appState.projects),
+      quickDraft.dueDate
+    );
+    const title = parsed.title.trim();
 
     if (!title) {
       return;
@@ -192,9 +234,11 @@ export default function App() {
     addTask({
       title,
       notes: "",
-      dueDate: quickDraft.dueDate,
-      priority: "medium",
-      projectId: getSuggestedProjectId(appState.preferences, appState.projects)
+      dueDate: parsed.dueDate,
+      plannedDate: parsed.plannedDate,
+      estimatedMinutes: parsed.estimatedMinutes,
+      priority: parsed.priority,
+      projectId: parsed.projectId
     });
 
     setQuickDraft({ title: "", dueDate: "" });
@@ -213,6 +257,8 @@ export default function App() {
           title: values.title.trim(),
           notes: values.notes.trim(),
           dueDate: isDateKey(values.dueDate) ? values.dueDate : "",
+          plannedDate: isDateKey(values.plannedDate) ? values.plannedDate : "",
+          estimatedMinutes: sanitizeEstimate(values.estimatedMinutes),
           priority: PRIORITY_META[values.priority] ? values.priority : "medium",
           projectId: current.projects.some((project) => project.id === values.projectId) ? values.projectId : INBOX_PROJECT_ID,
           completed: false,
@@ -236,6 +282,8 @@ export default function App() {
               title: values.title.trim(),
               notes: values.notes.trim(),
               dueDate: isDateKey(values.dueDate) ? values.dueDate : "",
+              plannedDate: isDateKey(values.plannedDate) ? values.plannedDate : "",
+              estimatedMinutes: sanitizeEstimate(values.estimatedMinutes),
               priority: PRIORITY_META[values.priority] ? values.priority : "medium",
               projectId: current.projects.some((project) => project.id === values.projectId) ? values.projectId : INBOX_PROJECT_ID,
               updatedAt: now
@@ -417,6 +465,152 @@ export default function App() {
     showToast("Class removed.");
   }
 
+  function updateProjectColor(projectId, color) {
+    const nextColor = sanitizeColor(color);
+    if (!nextColor) {
+      return;
+    }
+
+    setAppState((current) => ({
+      ...current,
+      projects: current.projects.map((project) =>
+        project.id === projectId
+          ? {
+              ...project,
+              color: nextColor
+            }
+          : project
+      )
+    }));
+  }
+
+  function allocateDailyPlan() {
+    const today = getTodayKey();
+    const openTasks = appState.tasks
+      .filter((task) => !task.completed)
+      .sort((left, right) => compareDueDates(left, right) || comparePriority(left, right) || compareRecent(left, right));
+    const dailyMinutes = new Map();
+    const plannedDatesByTaskId = new Map();
+
+    openTasks.forEach((task) => {
+      if (task.plannedDate && daysFromToday(task.plannedDate) >= 0) {
+        dailyMinutes.set(task.plannedDate, (dailyMinutes.get(task.plannedDate) || 0) + task.estimatedMinutes);
+        return;
+      }
+
+      const latestOffset = task.dueDate ? Math.max(0, Math.min(6, daysFromToday(task.dueDate))) : 6;
+      let bestDate = today;
+      let bestLoad = Infinity;
+
+      for (let offset = 0; offset <= latestOffset; offset += 1) {
+        const dateKey = dateKeyFromOffset(offset);
+        const load = dailyMinutes.get(dateKey) || 0;
+
+        if (load < bestLoad) {
+          bestLoad = load;
+          bestDate = dateKey;
+        }
+      }
+
+      dailyMinutes.set(bestDate, bestLoad + task.estimatedMinutes);
+      plannedDatesByTaskId.set(task.id, bestDate);
+    });
+
+    if (plannedDatesByTaskId.size === 0) {
+      showToast("Nothing new to plan.");
+      return;
+    }
+
+    setAppState((current) => ({
+      ...current,
+      tasks: current.tasks.map((task) =>
+        plannedDatesByTaskId.has(task.id)
+          ? {
+              ...task,
+              plannedDate: plannedDatesByTaskId.get(task.id),
+              updatedAt: new Date().toISOString()
+            }
+          : task
+      )
+    }));
+    showToast(`Planned ${plannedDatesByTaskId.size} tasks.`);
+  }
+
+  function updateGradeDraft(field, value) {
+    setGradeDraft((current) => ({
+      ...current,
+      [field]: value
+    }));
+  }
+
+  function submitGradeForm(event) {
+    event.preventDefault();
+    const name = gradeDraft.name.trim();
+    const score = Number(gradeDraft.score);
+    const possible = Number(gradeDraft.possible);
+
+    if (!name || !Number.isFinite(score) || !Number.isFinite(possible) || possible <= 0) {
+      showToast("Enter a grade name, score, and possible points.");
+      return;
+    }
+
+    const projectId = appState.projects.some((project) => project.id === gradeDraft.projectId) ? gradeDraft.projectId : INBOX_PROJECT_ID;
+    const now = new Date().toISOString();
+
+    setAppState((current) => ({
+      ...current,
+      gradeItems: [
+        ...current.gradeItems,
+        {
+          id: uniqueId("grade"),
+          projectId,
+          name,
+          score: Math.max(0, score),
+          possible: Math.max(1, possible),
+          createdAt: now
+        }
+      ]
+    }));
+
+    setGradeDraft({ projectId, name: "", score: "", possible: "" });
+    showToast("Grade added.");
+  }
+
+  function deleteGradeItem(gradeId) {
+    setAppState((current) => ({
+      ...current,
+      gradeItems: current.gradeItems.filter((grade) => grade.id !== gradeId)
+    }));
+  }
+
+  function startFocusTimer(taskId = focusTimer.taskId || plannedTasks[0]?.id || focusTask?.id || "") {
+    if (!taskId) {
+      showToast("Add a task first.");
+      return;
+    }
+
+    setFocusTimer((current) => ({
+      taskId,
+      secondsLeft: current.secondsLeft > 0 ? current.secondsLeft : FOCUS_DURATION_SECONDS,
+      running: true
+    }));
+  }
+
+  function pauseFocusTimer() {
+    setFocusTimer((current) => ({
+      ...current,
+      running: false
+    }));
+  }
+
+  function resetFocusTimer() {
+    setFocusTimer((current) => ({
+      ...current,
+      secondsLeft: FOCUS_DURATION_SECONDS,
+      running: false
+    }));
+  }
+
   function exportState() {
     const payload = {
       exportedAt: new Date().toISOString(),
@@ -528,6 +722,7 @@ export default function App() {
       <div className="app-shell">
         <AppSidebar
           onCreateProject={openProjectModal}
+          onChangeProjectColor={updateProjectColor}
           onDeleteProject={deleteProject}
           onExport={exportState}
           onImport={() => importInputRef.current?.click()}
@@ -582,6 +777,7 @@ export default function App() {
           <CanvasSetup
             canvasCalendarUrl={canvasCalendarUrl}
             canvasImporting={canvasImporting}
+            defaultOpen={stats.totalTasks === 0}
             onFileImport={() => canvasFileInputRef.current?.click()}
             onImportUrl={importCanvasFromUrl}
             onUrlChange={setCanvasCalendarUrl}
@@ -595,7 +791,7 @@ export default function App() {
                   id="quickTitle"
                   type="text"
                   maxLength="120"
-                  placeholder="Plan the next thing that matters"
+                  placeholder="Read bio chapter due Friday 45m high"
                   required
                   value={quickDraft.title}
                   onChange={(event) => setQuickDraft((current) => ({ ...current, title: event.target.value }))}
@@ -621,6 +817,8 @@ export default function App() {
                     title: quickDraft.title.trim(),
                     notes: "",
                     dueDate: quickDraft.dueDate,
+                    plannedDate: "",
+                    estimatedMinutes: DEFAULT_TASK_ESTIMATE,
                     priority: "medium",
                     projectId: getSuggestedProjectId(appState.preferences, appState.projects)
                   })
@@ -631,43 +829,23 @@ export default function App() {
             </form>
           </section>
 
-          <section className="dashboard-grid">
-            <article className="surface progress-panel">
-              <div className="panel-heading compact">
-                <div>
-                  <p className="panel-kicker">Progress</p>
-                  <h3>Momentum</h3>
-                </div>
-              </div>
-              <div className="progress-metric">
-                <span className="metric-number">{completionRate}%</span>
-                <p>
-                  {stats.totalTasks === 0
-                    ? "No tasks yet. Add one to get started."
-                    : stats.openTasks === 0
-                      ? "Everything is complete. Clear the board or add the next task."
-                      : `${stats.todayTasks} due today and ${stats.overdueTasks} overdue across ${appState.projects.length} classes.`}
-                </p>
-              </div>
-              <div className="progress-bar" aria-hidden="true">
-                <div className="progress-bar-fill" style={{ width: `${completionRate}%` }}></div>
-              </div>
-              <div className="metric-row">
-                <span>{stats.openTasks} open</span>
-                <span>{stats.completedTasks} done</span>
-              </div>
-            </article>
-
-            <article className="surface focus-panel">
-              <div className="panel-heading compact">
-                <div>
-                  <p className="panel-kicker">Focus</p>
-                  <h3>Next up</h3>
-                </div>
-              </div>
-              <FocusCard focusTask={focusTask} onOpenTask={openTaskDrawer} projects={appState.projects} />
-            </article>
-          </section>
+          <PlanningTools
+            focusTask={focusTask}
+            focusTimer={focusTimer}
+            gradeDraft={gradeDraft}
+            gradeItems={appState.gradeItems}
+            gradeSummaries={gradeSummaries}
+            onAllocatePlan={allocateDailyPlan}
+            onDeleteGrade={deleteGradeItem}
+            onPauseFocus={pauseFocusTimer}
+            onResetFocus={resetFocusTimer}
+            onStartFocus={startFocusTimer}
+            onSubmitGrade={submitGradeForm}
+            onUpdateGradeDraft={updateGradeDraft}
+            plannedTasks={plannedTasks}
+            projects={appState.projects}
+            workloadForecast={workloadForecast}
+          />
 
           <section className="surface task-panel">
             <div className="panel-heading task-panel-heading">
@@ -766,6 +944,7 @@ export default function App() {
 }
 
 function AppSidebar({
+  onChangeProjectColor,
   onCreateProject,
   onDeleteProject,
   onExport,
@@ -818,6 +997,7 @@ function AppSidebar({
               key={project.id}
               active={preferences.view === "project" && preferences.activeProjectId === project.id}
               count={projectCounts[project.id] || 0}
+              onChangeColor={(color) => onChangeProjectColor(project.id, color)}
               onDelete={project.isSystem ? null : () => onDeleteProject(project.id)}
               onSelect={() => onSelectProject(project.id)}
               project={project}
@@ -840,19 +1020,18 @@ function AppSidebar({
   );
 }
 
-function CanvasSetup({ canvasCalendarUrl, canvasImporting, onFileImport, onImportUrl, onUrlChange }) {
+function CanvasSetup({ canvasCalendarUrl, canvasImporting, defaultOpen, onFileImport, onImportUrl, onUrlChange }) {
   return (
-    <section className="setup-panel surface">
-      <div className="panel-heading">
+    <details className="setup-panel surface" open={defaultOpen}>
+      <summary>
         <div>
-          <p className="panel-kicker">Setup</p>
           <h3>Canvas calendar</h3>
-          <p className="section-copy">Paste your own calendar feed link, or import a downloaded calendar file.</p>
+          <p className="section-copy">Import a downloaded Canvas `.ics` file, or paste a feed link if your school allows browser access.</p>
         </div>
-      </div>
+      </summary>
       <div className="canvas-import">
         <label className="input-stack grow" htmlFor="canvasCalendarUrl">
-          <span>Your calendar link</span>
+          <span>Optional feed link</span>
           <input
             id="canvasCalendarUrl"
             type="url"
@@ -862,14 +1041,164 @@ function CanvasSetup({ canvasCalendarUrl, canvasImporting, onFileImport, onImpor
           />
         </label>
         <div className="setup-actions">
-          <button className="primary-button" type="button" disabled={canvasImporting} onClick={onImportUrl}>
-            {canvasImporting ? "Importing..." : "Import"}
+          <button className="primary-button" type="button" disabled={canvasImporting} onClick={onFileImport}>
+            {canvasImporting ? "Importing..." : "Import .ics"}
           </button>
-          <button className="ghost-button" type="button" disabled={canvasImporting} onClick={onFileImport}>
-            Use .ics file
+          <button className="ghost-button" type="button" disabled={canvasImporting} onClick={onImportUrl}>
+            Import link
           </button>
         </div>
       </div>
+    </details>
+  );
+}
+
+function PlanningTools({
+  focusTask,
+  focusTimer,
+  gradeDraft,
+  gradeItems,
+  gradeSummaries,
+  onAllocatePlan,
+  onDeleteGrade,
+  onPauseFocus,
+  onResetFocus,
+  onStartFocus,
+  onSubmitGrade,
+  onUpdateGradeDraft,
+  plannedTasks,
+  projects,
+  workloadForecast
+}) {
+  return (
+    <details className="planning-panel surface" open>
+      <summary>
+        <div>
+          <h3>Planning</h3>
+          <p className="section-copy">Forecast workload, plan today, track grades, and run a focus session.</p>
+        </div>
+      </summary>
+
+      <div className="planning-grid">
+        <WorkloadForecast forecast={workloadForecast} />
+        <DailyPlan plannedTasks={plannedTasks} onAllocatePlan={onAllocatePlan} />
+        <FocusTimer focusTask={focusTask} focusTimer={focusTimer} onPause={onPauseFocus} onReset={onResetFocus} onStart={onStartFocus} />
+        <GradeTracker
+          gradeDraft={gradeDraft}
+          gradeItems={gradeItems}
+          gradeSummaries={gradeSummaries}
+          onDeleteGrade={onDeleteGrade}
+          onSubmitGrade={onSubmitGrade}
+          onUpdateGradeDraft={onUpdateGradeDraft}
+          projects={projects}
+        />
+      </div>
+    </details>
+  );
+}
+
+function WorkloadForecast({ forecast }) {
+  const maxMinutes = Math.max(...forecast.map((day) => day.minutes), 60);
+
+  return (
+    <section className="tool-panel">
+      <div className="tool-heading">
+        <h4>Workload</h4>
+        <span>{formatMinutes(forecast.reduce((total, day) => total + day.minutes, 0))}</span>
+      </div>
+      <div className="forecast-list">
+        {forecast.map((day) => (
+          <div key={day.dateKey} className="forecast-row">
+            <span>{day.label}</span>
+            <div className="forecast-track" aria-hidden="true">
+              <div className="forecast-fill" style={{ width: `${Math.max(8, (day.minutes / maxMinutes) * 100)}%` }}></div>
+            </div>
+            <span>{day.count}</span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function DailyPlan({ plannedTasks, onAllocatePlan }) {
+  return (
+    <section className="tool-panel">
+      <div className="tool-heading">
+        <h4>Today</h4>
+        <button className="ghost-button compact-button" type="button" onClick={onAllocatePlan}>Auto plan</button>
+      </div>
+      {plannedTasks.length > 0 ? (
+        <ol className="mini-list">
+          {plannedTasks.slice(0, 4).map((task) => (
+            <li key={task.id}>
+              <span>{task.title}</span>
+              <small>{formatMinutes(task.estimatedMinutes)}</small>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="tool-empty">No tasks planned for today.</p>
+      )}
+    </section>
+  );
+}
+
+function FocusTimer({ focusTask, focusTimer, onPause, onReset, onStart }) {
+  return (
+    <section className="tool-panel">
+      <div className="tool-heading">
+        <h4>Focus</h4>
+        <span>{formatTimer(focusTimer.secondsLeft)}</span>
+      </div>
+      <p className="tool-empty">{focusTask ? focusTask.title : "Pick a planned task to start."}</p>
+      <div className="tool-actions">
+        {focusTimer.running ? (
+          <button className="primary-button compact-button" type="button" onClick={onPause}>Pause</button>
+        ) : (
+          <button className="primary-button compact-button" type="button" onClick={() => onStart()}>Start</button>
+        )}
+        <button className="ghost-button compact-button" type="button" onClick={onReset}>Reset</button>
+      </div>
+    </section>
+  );
+}
+
+function GradeTracker({ gradeDraft, gradeItems, gradeSummaries, onDeleteGrade, onSubmitGrade, onUpdateGradeDraft, projects }) {
+  return (
+    <section className="tool-panel grade-tool">
+      <div className="tool-heading">
+        <h4>Grades</h4>
+        <span>{gradeSummaries.length} classes</span>
+      </div>
+      <form className="grade-form" onSubmit={onSubmitGrade}>
+        <select value={gradeDraft.projectId} onChange={(event) => onUpdateGradeDraft("projectId", event.target.value)} aria-label="Class">
+          {projects.map((project) => (
+            <option key={project.id} value={project.id}>{project.name}</option>
+          ))}
+        </select>
+        <input value={gradeDraft.name} placeholder="Exam 1" onChange={(event) => onUpdateGradeDraft("name", event.target.value)} />
+        <input value={gradeDraft.score} inputMode="decimal" placeholder="88" onChange={(event) => onUpdateGradeDraft("score", event.target.value)} />
+        <input value={gradeDraft.possible} inputMode="decimal" placeholder="100" onChange={(event) => onUpdateGradeDraft("possible", event.target.value)} />
+        <button className="primary-button compact-button" type="submit">Add</button>
+      </form>
+      {gradeSummaries.length > 0 ? (
+        <div className="grade-list">
+          {gradeSummaries.map((summary) => (
+            <div key={summary.projectId} className="grade-row">
+              <span>{summary.name}</span>
+              <strong>{summary.percent}%</strong>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="tool-empty">Add scores to track class averages.</p>
+      )}
+      {gradeItems.length > 0 ? (
+        <button className="ghost-button compact-button" type="button" onClick={() => onDeleteGrade(gradeItems[gradeItems.length - 1].id)}>
+          Remove last
+        </button>
+      ) : null}
     </section>
   );
 }
@@ -895,12 +1224,11 @@ function ViewButton({ active, count, description, label, onClick }) {
         <span>{label}</span>
         <span className="count-pill">{count}</span>
       </span>
-      {description ? <span className="button-meta">{description}</span> : null}
     </button>
   );
 }
 
-function ProjectButton({ active, count, onDelete, onSelect, project }) {
+function ProjectButton({ active, count, onChangeColor, onDelete, onSelect, project }) {
   return (
     <div className="project-row">
       <button
@@ -917,40 +1245,21 @@ function ProjectButton({ active, count, onDelete, onSelect, project }) {
           <span className="count-pill">{count}</span>
         </span>
       </button>
-      {onDelete ? (
-        <button className="ghost-button danger-button" type="button" onClick={onDelete}>Remove</button>
-      ) : null}
-    </div>
-  );
-}
-
-function FocusCard({ focusTask, onOpenTask, projects }) {
-  if (!focusTask) {
-    return (
-      <div className="focus-card">
-        <p className="summary-copy">You do not have an open task right now. Capture the next task when it appears.</p>
-        <button className="primary-button" type="button" onClick={() => onOpenTask()}>Create a task</button>
+      <div className="project-actions">
+        <label className="color-picker" title={`Change ${project.name} color`}>
+          <span className="sr-only">Change {project.name} color</span>
+          <input
+            aria-label={`Change ${project.name} color`}
+            type="color"
+            value={sanitizeColor(project.color) || PROJECT_COLORS[0]}
+            onClick={(event) => event.stopPropagation()}
+            onChange={(event) => onChangeColor(event.target.value)}
+          />
+        </label>
+        {onDelete ? (
+          <button className="ghost-button danger-button" type="button" onClick={onDelete}>Remove</button>
+        ) : null}
       </div>
-    );
-  }
-
-  const due = describeDueDate(focusTask.dueDate);
-  const project = projects.find((item) => item.id === focusTask.projectId) ?? null;
-  const projectColor = project?.color ?? PROJECT_COLORS[0];
-
-  return (
-    <div className="focus-card">
-      <h4 className="focus-title">{focusTask.title}</h4>
-      {focusTask.notes ? <p className="focus-notes">{truncate(focusTask.notes, 120)}</p> : null}
-      <div className="focus-badges">
-        <span className={`badge ${PRIORITY_META[focusTask.priority].className}`}>{PRIORITY_META[focusTask.priority].label} priority</span>
-        {due ? <span className={`badge ${due.className}`.trim()}>{due.label}</span> : null}
-        <span className="badge project-badge">
-          <span className="project-swatch" style={{ background: projectColor }}></span>
-          {project?.name ?? "Inbox"}
-        </span>
-      </div>
-      <button className="primary-button" type="button" onClick={() => onOpenTask(focusTask.id)}>Open task</button>
     </div>
   );
 }
@@ -1014,14 +1323,16 @@ function TaskCard({ onDelete, onEdit, onToggle, project, task }) {
         </div>
 
         <div className="task-meta">
-          <span className={`badge ${PRIORITY_META[task.priority].className}`}>{PRIORITY_META[task.priority].label} priority</span>
-          {due ? <span className={`badge ${due.className}`.trim()}>{due.label}</span> : null}
-          <span className="badge project-badge">
+          {task.plannedDate ? <span className="meta-item">Plan {describePlanDate(task.plannedDate)}</span> : null}
+          {due ? <span className={`meta-item ${due.className}`.trim()}>{due.label}</span> : null}
+          <span className="meta-item project-badge">
             <span className="project-swatch" style={{ background: projectColor }}></span>
             {project?.name ?? "Inbox"}
           </span>
-          {opensAssignment ? <span className="badge">Canvas link</span> : null}
-          {task.completed && task.completedAt ? <span className="badge">Completed {formatters.shortDate.format(new Date(task.completedAt))}</span> : null}
+          <span className="meta-item">{formatMinutes(task.estimatedMinutes)}</span>
+          {task.priority === "high" ? <span className="meta-item priority-high">High priority</span> : null}
+          {opensAssignment ? <span className="meta-item">Canvas</span> : null}
+          {task.completed && task.completedAt ? <span className="meta-item">Completed {formatters.shortDate.format(new Date(task.completedAt))}</span> : null}
         </div>
       </div>
     </article>
@@ -1089,6 +1400,30 @@ function TaskDrawer({ draft, editingTaskId, onChange, onClose, onDelete, onSubmi
                 <option value="medium">Medium</option>
                 <option value="low">Low</option>
               </select>
+            </label>
+          </div>
+
+          <div className="drawer-grid">
+            <label className="input-stack" htmlFor="taskPlannedDate">
+              <span>Plan for</span>
+              <input
+                id="taskPlannedDate"
+                type="date"
+                value={draft.plannedDate}
+                onChange={(event) => onChange("plannedDate", event.target.value)}
+              />
+            </label>
+
+            <label className="input-stack" htmlFor="taskEstimate">
+              <span>Estimate</span>
+              <input
+                id="taskEstimate"
+                min="5"
+                step="5"
+                type="number"
+                value={draft.estimatedMinutes}
+                onChange={(event) => onChange("estimatedMinutes", event.target.value)}
+              />
             </label>
           </div>
 
@@ -1184,6 +1519,7 @@ function buildDefaultState() {
   return {
     projects: [buildInboxProject()],
     tasks: [],
+    gradeItems: [],
     preferences: {
       view: "all",
       activeProjectId: INBOX_PROJECT_ID,
@@ -1211,6 +1547,8 @@ function buildTaskDraft(task, fallbackProjectId, seed = null) {
     title: task?.title ?? nextSeed.title ?? "",
     notes: task?.notes ?? nextSeed.notes ?? "",
     dueDate: task?.dueDate ?? nextSeed.dueDate ?? "",
+    plannedDate: task?.plannedDate ?? nextSeed.plannedDate ?? "",
+    estimatedMinutes: task?.estimatedMinutes ?? nextSeed.estimatedMinutes ?? DEFAULT_TASK_ESTIMATE,
     priority: task?.priority ?? nextSeed.priority ?? "medium",
     projectId: task?.projectId ?? nextSeed.projectId ?? fallbackProjectId
   };
@@ -1307,6 +1645,8 @@ function eventsToCanvasTasks(events, sourceUrl) {
         title,
         notes,
         dueDate,
+        plannedDate: "",
+        estimatedMinutes: DEFAULT_TASK_ESTIMATE,
         priority: "medium",
         canvasClassName
       };
@@ -1532,6 +1872,8 @@ function mergeCanvasTasks(state, canvasTasks) {
       notes: task.notes,
       dueDate: task.dueDate,
       priority: task.priority,
+      plannedDate: task.plannedDate,
+      estimatedMinutes: task.estimatedMinutes,
       projectId: getCanvasTaskProjectId(task, canvasProjectState.projectIdByClass),
       completed: false,
       createdAt: now,
@@ -1560,6 +1902,7 @@ function normalizeState(input) {
   const next = buildDefaultState();
   const rawProjects = Array.isArray(raw?.projects) ? raw.projects : [];
   const rawTasks = Array.isArray(raw?.tasks) ? raw.tasks : [];
+  const rawGradeItems = Array.isArray(raw?.gradeItems) ? raw.gradeItems : [];
   const usedProjectIds = new Set([INBOX_PROJECT_ID]);
 
   next.projects = [buildInboxProject()];
@@ -1578,7 +1921,7 @@ function normalizeState(input) {
     next.projects.push({
       id,
       name,
-      color: typeof project.color === "string" && project.color.trim() ? project.color.trim() : PROJECT_COLORS[(index + 1) % PROJECT_COLORS.length],
+      color: sanitizeColor(project.color) || PROJECT_COLORS[(index + 1) % PROJECT_COLORS.length],
       isSystem: false,
       createdAt: typeof project.createdAt === "string" ? project.createdAt : new Date().toISOString()
     });
@@ -1589,6 +1932,10 @@ function normalizeState(input) {
 
   next.tasks = rawTasks
     .map((task) => sanitizeTask(task, validProjectIds, usedTaskIds))
+    .filter(Boolean);
+
+  next.gradeItems = rawGradeItems
+    .map((grade) => sanitizeGradeItem(grade, validProjectIds))
     .filter(Boolean);
 
   next.preferences = sanitizePreferences(raw?.preferences, validProjectIds);
@@ -1623,6 +1970,8 @@ function sanitizeTask(task, validProjectIds, usedTaskIds) {
     title,
     notes: typeof task.notes === "string" ? task.notes.trim() : "",
     dueDate: isDateKey(task.dueDate) ? task.dueDate : "",
+    plannedDate: isDateKey(task.plannedDate) ? task.plannedDate : "",
+    estimatedMinutes: sanitizeEstimate(task.estimatedMinutes),
     priority: PRIORITY_META[task.priority] ? task.priority : "medium",
     projectId: validProjectIds.has(task.projectId) ? task.projectId : INBOX_PROJECT_ID,
     completed: Boolean(task.completed),
@@ -1633,6 +1982,29 @@ function sanitizeTask(task, validProjectIds, usedTaskIds) {
     assignmentUrl: typeof task.assignmentUrl === "string" ? task.assignmentUrl : "",
     externalId: typeof task.externalId === "string" ? task.externalId : "",
     canvasClassName: typeof task.canvasClassName === "string" ? task.canvasClassName.trim() : ""
+  };
+}
+
+function sanitizeGradeItem(grade, validProjectIds) {
+  if (!grade || typeof grade !== "object") {
+    return null;
+  }
+
+  const name = typeof grade.name === "string" ? grade.name.trim() : "";
+  const score = Number(grade.score);
+  const possible = Number(grade.possible);
+
+  if (!name || !Number.isFinite(score) || !Number.isFinite(possible) || possible <= 0) {
+    return null;
+  }
+
+  return {
+    id: typeof grade.id === "string" && grade.id ? grade.id : uniqueId("grade"),
+    projectId: validProjectIds.has(grade.projectId) ? grade.projectId : INBOX_PROJECT_ID,
+    name,
+    score: Math.max(0, score),
+    possible: Math.max(1, possible),
+    createdAt: typeof grade.createdAt === "string" ? grade.createdAt : new Date().toISOString()
   };
 }
 
@@ -1647,6 +2019,24 @@ function sanitizePreferences(preferences, validProjectIds) {
     sort,
     includeCompleted: Boolean(preferences?.includeCompleted)
   };
+}
+
+function sanitizeColor(value) {
+  if (typeof value !== "string") {
+    return "";
+  }
+
+  const color = value.trim();
+  return /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : "";
+}
+
+function sanitizeEstimate(value) {
+  const estimate = Number(value);
+  if (!Number.isFinite(estimate)) {
+    return DEFAULT_TASK_ESTIMATE;
+  }
+
+  return Math.max(5, Math.min(600, Math.round(estimate / 5) * 5));
 }
 
 function getVisibleTasks(tasks, preferences, projects) {
@@ -1739,6 +2129,135 @@ function compareText(left, right) {
   return left.localeCompare(right, undefined, { sensitivity: "base" });
 }
 
+function parseNaturalTaskInput(input, projects, fallbackProjectId, explicitDueDate = "") {
+  let title = input.trim();
+  let dueDate = isDateKey(explicitDueDate) ? explicitDueDate : "";
+  let plannedDate = "";
+  let estimatedMinutes = DEFAULT_TASK_ESTIMATE;
+  let priority = "medium";
+  let projectId = fallbackProjectId;
+
+  const project = projects
+    .filter((item) => item.id !== INBOX_PROJECT_ID)
+    .sort((left, right) => right.name.length - left.name.length)
+    .find((item) => new RegExp(`(?:^|\\s)(?:for|class)?\\s*${escapeRegExp(item.name)}(?:$|\\s)`, "i").test(title));
+
+  if (project) {
+    projectId = project.id;
+  }
+
+  const priorityMatch = title.match(/\b(high|medium|low)\s+priority\b|\b(priority|prio)\s*[:=]?\s*(high|medium|low)\b|\b(high|medium|low)\b/i);
+  if (priorityMatch) {
+    priority = (priorityMatch[1] || priorityMatch[3] || priorityMatch[4]).toLowerCase();
+    title = title.replace(priorityMatch[0], " ");
+  }
+
+  const estimateMatch = title.match(/\b(?:for\s*)?(\d+(?:\.\d+)?)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes)\b/i);
+  if (estimateMatch) {
+    const amount = Number(estimateMatch[1]);
+    const unit = estimateMatch[2].toLowerCase();
+    estimatedMinutes = unit.startsWith("h") ? amount * 60 : amount;
+    title = title.replace(estimateMatch[0], " ");
+  }
+
+  const planMatch = title.match(/\b(?:plan|do|work on)\s+(today|tomorrow|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|\d{1,2}\/\d{1,2})\b/i);
+  if (planMatch) {
+    plannedDate = parseDatePhrase(planMatch[1]);
+    title = title.replace(planMatch[0], " ");
+  }
+
+  const dueMatch = title.match(/\b(?:due|by)\s+(today|tomorrow|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|\d{1,2}\/\d{1,2})\b/i);
+  if (dueMatch) {
+    dueDate = parseDatePhrase(dueMatch[1]);
+    title = title.replace(dueMatch[0], " ");
+  }
+
+  return {
+    title: title.replace(/\s+/g, " ").trim() || input.trim(),
+    dueDate,
+    plannedDate,
+    estimatedMinutes: sanitizeEstimate(estimatedMinutes),
+    priority,
+    projectId
+  };
+}
+
+function parseDatePhrase(value) {
+  const phrase = value.toLowerCase();
+  if (phrase === "today") {
+    return getTodayKey();
+  }
+
+  if (phrase === "tomorrow") {
+    return dateKeyFromOffset(1);
+  }
+
+  const slashMatch = phrase.match(/^(\d{1,2})\/(\d{1,2})$/);
+  if (slashMatch) {
+    const now = new Date();
+    const date = new Date(now.getFullYear(), Number(slashMatch[1]) - 1, Number(slashMatch[2]), 12);
+    if (date < dateFromKey(getTodayKey())) {
+      date.setFullYear(date.getFullYear() + 1);
+    }
+    return dateKeyFromDate(date);
+  }
+
+  const weekdays = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+  const targetDay = weekdays.findIndex((day) => phrase.startsWith(day));
+  if (targetDay >= 0) {
+    const now = new Date();
+    const offset = (targetDay - now.getDay() + 7) % 7 || 7;
+    return dateKeyFromOffset(offset);
+  }
+
+  return "";
+}
+
+function getWorkloadForecast(tasks) {
+  return Array.from({ length: 7 }, (_, offset) => {
+    const dateKey = dateKeyFromOffset(offset);
+    const dayTasks = tasks.filter((task) => !task.completed && (task.plannedDate || task.dueDate) === dateKey);
+
+    return {
+      dateKey,
+      label: offset === 0 ? "Today" : formatters.shortDate.format(dateFromKey(dateKey)),
+      count: dayTasks.length,
+      minutes: dayTasks.reduce((total, task) => total + task.estimatedMinutes, 0)
+    };
+  });
+}
+
+function getPlannedTasks(tasks) {
+  return tasks
+    .filter((task) => !task.completed && task.plannedDate === getTodayKey())
+    .sort((left, right) => compareDueDates(left, right) || comparePriority(left, right));
+}
+
+function getFocusTask(tasks, focusTaskId) {
+  const openTasks = tasks.filter((task) => !task.completed);
+  return openTasks.find((task) => task.id === focusTaskId) ?? getPlannedTasks(tasks)[0] ?? openTasks[0] ?? null;
+}
+
+function getGradeSummaries(gradeItems, projects) {
+  return projects
+    .map((project) => {
+      const items = gradeItems.filter((grade) => grade.projectId === project.id);
+      const possible = items.reduce((total, grade) => total + grade.possible, 0);
+      const score = items.reduce((total, grade) => total + grade.score, 0);
+
+      if (possible <= 0) {
+        return null;
+      }
+
+      return {
+        projectId: project.id,
+        name: project.name,
+        percent: Math.round((score / possible) * 100)
+      };
+    })
+    .filter(Boolean);
+}
+
 function getViewCounts(tasks) {
   return {
     all: tasks.filter((task) => !task.completed).length,
@@ -1778,16 +2297,6 @@ function getActiveViewMeta(preferences, projects) {
     label: project ? project.name : "Class",
     description: project ? `Tasks in ${project.name}.` : VIEW_META.project.description
   };
-}
-
-function getNextTask(tasks) {
-  const openTasks = tasks.filter((task) => !task.completed);
-
-  if (openTasks.length === 0) {
-    return null;
-  }
-
-  return [...openTasks].sort((left, right) => compareDueDates(left, right) || comparePriority(left, right) || compareRecent(left, right))[0];
 }
 
 function getEmptyStateCopy(preferences, projects) {
@@ -1881,6 +2390,42 @@ function describeDueDate(dateKey) {
   return { label: formatters.shortDate.format(dateFromKey(dateKey)), className: "" };
 }
 
+function describePlanDate(dateKey) {
+  const difference = daysFromToday(dateKey);
+
+  if (difference === 0) {
+    return "today";
+  }
+
+  if (difference === 1) {
+    return "tomorrow";
+  }
+
+  if (difference > 1 && difference <= 6) {
+    return formatters.shortDate.format(dateFromKey(dateKey));
+  }
+
+  return formatters.shortDate.format(dateFromKey(dateKey));
+}
+
+function formatMinutes(minutes) {
+  const safeMinutes = sanitizeEstimate(minutes);
+  if (safeMinutes < 60) {
+    return `${safeMinutes}m`;
+  }
+
+  const hours = Math.floor(safeMinutes / 60);
+  const remainder = safeMinutes % 60;
+  return remainder === 0 ? `${hours}h` : `${hours}h ${remainder}m`;
+}
+
+function formatTimer(seconds) {
+  const safeSeconds = Math.max(0, seconds);
+  const minutes = Math.floor(safeSeconds / 60);
+  const remainder = safeSeconds % 60;
+  return `${minutes}:${String(remainder).padStart(2, "0")}`;
+}
+
 function isDateKey(value) {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
 }
@@ -1888,6 +2433,12 @@ function isDateKey(value) {
 function getTodayKey() {
   const now = new Date();
   return dateKeyFromDate(now);
+}
+
+function dateKeyFromOffset(offset) {
+  const date = dateFromKey(getTodayKey());
+  date.setDate(date.getDate() + offset);
+  return dateKeyFromDate(date);
 }
 
 function dateKeyFromDate(date) {
@@ -1919,4 +2470,8 @@ function truncate(value, maxLength) {
   }
 
   return `${value.slice(0, maxLength - 3)}...`;
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
