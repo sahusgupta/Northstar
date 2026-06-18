@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import logoUrl from "../logo.png";
 
 const STORAGE_KEY = "northstar::state";
 const LEGACY_STORAGE_KEY = "northstar-todo::state";
@@ -1099,7 +1100,7 @@ function AppSidebar({
   return (
     <aside className="sidebar surface">
       <div className="brand-block">
-        <h1>Northstar</h1>
+        <img className="brand-logo" src={logoUrl} alt="Northstar" />
       </div>
 
       <section className="summary-grid" aria-label="Task summary">

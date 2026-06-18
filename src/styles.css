@@ -143,6 +143,12 @@ select:focus-visible {
   letter-spacing: 0;
 }
 
+.brand-logo {
+  display: block;
+  width: min(190px, 100%);
+  height: auto;
+}
+
 .section-copy,
 .modal-copy,
 .focus-notes,
