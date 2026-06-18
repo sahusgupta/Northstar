@@ -1,6 +1,6 @@
-# Northstar Todo
+# Northstar
 
-A clean React todo app built with Vite.
+A clean React task app for Canvas assignments and personal work.
 
 ## Run
 
@@ -10,6 +10,10 @@ npm run dev
 ```
 
 Then open the local URL Vite prints, usually `http://localhost:5173`.
+
+## Canvas setup
+
+Northstar does not ship with a built-in Canvas account or calendar token. Each person can paste their own Canvas calendar feed link in the setup panel, or download a Canvas calendar `.ics` file and import it instead. The saved feed link stays in that browser's `localStorage`.
 
 ## Build
 
@@ -22,12 +26,13 @@ The production output is written to `dist/`.
 ## Features
 
 - Quick-add capture for fast task entry
-- Full task editor with notes, due dates, priority, and project assignment
-- Views for all tasks, today, upcoming, overdue, completed, and per-project filtering
+- Canvas calendar import from a feed link or downloaded `.ics` file
+- Automatic class grouping and color coding for Canvas tasks
+- Full task editor with notes, due dates, priority, and class assignment
+- Views for all tasks, today, upcoming, overdue, completed, and per-class filtering
 - Search and sort controls
 - Local persistence with `localStorage`
 - Import, export, and reset controls
-- Canvas calendar import from a feed link or downloaded `.ics` file
 
 ## Structure
 

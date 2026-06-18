@@ -1,8 +1,8 @@
 {
-  "name": "northstar-todo",
+  "name": "northstar",
   "private": true,
   "version": "0.1.0",
-  "description": "A clean React todo app built with Vite.",
+  "description": "A clean React task app for Canvas assignments and personal work.",
   "type": "module",
   "scripts": {
     "dev": "vite",

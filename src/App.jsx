@@ -1,35 +1,35 @@
 import { useEffect, useRef, useState } from "react";
 
-const STORAGE_KEY = "northstar-todo::state";
+const STORAGE_KEY = "northstar::state";
+const LEGACY_STORAGE_KEY = "northstar-todo::state";
+const CANVAS_URL_STORAGE_KEY = "northstar::canvasCalendarUrl";
 const INBOX_PROJECT_ID = "project-inbox";
-const DEFAULT_CANVAS_CALENDAR_URL =
-  "https://canvas.tamu.edu/feeds/calendars/user_qXQKTsYKYqT3Br0xw2N8fRbX5b2gn1D8G4iQkkST.ics";
-const LOCAL_CANVAS_FEED_PATH = "/canvas-calendar-feed.ics";
-const PROJECT_COLORS = ["#0f8a7b", "#f07b57", "#e4aa47", "#355c7d", "#7a9e7e", "#cf6f6f"];
+const PROJECT_COLORS = ["#0f8a7b", "#f07b57", "#e4aa47", "#355c7d", "#7a9e7e", "#cf6f6f", "#4f6fd8", "#b45f93"];
+const CANVAS_CLASS_PROJECT_PREFIX = "canvas-class:";
 const VIEW_META = {
   all: {
     label: "All tasks",
-    description: "Everything in one clean list with quick search and sorting."
+    description: "All open work."
   },
   today: {
     label: "Today",
-    description: "What needs attention before the day is over."
+    description: "Due today."
   },
   upcoming: {
     label: "Upcoming",
-    description: "Tasks with future due dates so nothing sneaks up on you."
+    description: "Due later."
   },
   overdue: {
     label: "Overdue",
-    description: "Late tasks surfaced first so you can recover quickly."
+    description: "Needs attention."
   },
   completed: {
     label: "Completed",
-    description: "Finished work, ready to review or clear."
+    description: "Finished tasks."
   },
   project: {
-    label: "Project",
-    description: "Tasks organized inside a single project lane."
+    label: "Class",
+    description: "Tasks in this class."
   }
 };
 const PRIORITY_META = {
@@ -52,7 +52,7 @@ export default function App() {
   });
   const [projectModalOpen, setProjectModalOpen] = useState(false);
   const [projectName, setProjectName] = useState("");
-  const [canvasCalendarUrl, setCanvasCalendarUrl] = useState(DEFAULT_CANVAS_CALENDAR_URL);
+  const [canvasCalendarUrl, setCanvasCalendarUrl] = useState(loadCanvasCalendarUrl);
   const [canvasImporting, setCanvasImporting] = useState(false);
   const [toasts, setToasts] = useState([]);
   const importInputRef = useRef(null);
@@ -73,6 +73,16 @@ export default function App() {
   useEffect(() => {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
   }, [appState]);
+
+  useEffect(() => {
+    const url = canvasCalendarUrl.trim();
+
+    if (url) {
+      window.localStorage.setItem(CANVAS_URL_STORAGE_KEY, url);
+    } else {
+      window.localStorage.removeItem(CANVAS_URL_STORAGE_KEY);
+    }
+  }, [canvasCalendarUrl]);
 
   useEffect(() => {
     document.body.classList.toggle("overlay-open", overlayOpen);
@@ -343,7 +353,7 @@ export default function App() {
 
     const duplicate = appState.projects.some((project) => project.name.toLowerCase() === name.toLowerCase());
     if (duplicate) {
-      showToast("A project with that name already exists.");
+      showToast("A class with that name already exists.");
       return;
     }
 
@@ -366,7 +376,7 @@ export default function App() {
     }));
 
     closeProjectModal();
-    showToast("Project created.");
+    showToast("Class created.");
   }
 
   function deleteProject(projectId) {
@@ -376,7 +386,7 @@ export default function App() {
     }
 
     const affectedTasks = appState.tasks.filter((task) => task.projectId === projectId).length;
-    const confirmed = window.confirm(`Remove project "${project.name}"? ${affectedTasks > 0 ? "Its tasks will move to Inbox." : ""}`);
+    const confirmed = window.confirm(`Remove class "${project.name}"? ${affectedTasks > 0 ? "Its tasks will move to Inbox." : ""}`);
     if (!confirmed) {
       return;
     }
@@ -404,7 +414,7 @@ export default function App() {
           : current.preferences
     }));
 
-    showToast("Project removed.");
+    showToast("Class removed.");
   }
 
   function exportState() {
@@ -418,7 +428,7 @@ export default function App() {
     const link = document.createElement("a");
 
     link.href = url;
-    link.download = `northstar-todo-${getTodayKey()}.json`;
+    link.download = `northstar-${getTodayKey()}.json`;
     link.click();
     window.URL.revokeObjectURL(url);
     showToast("Data exported.");
@@ -468,7 +478,7 @@ export default function App() {
     setCanvasImporting(true);
 
     try {
-      const response = await fetch(getCanvasFetchUrl(url));
+      const response = await fetch(url);
       if (!response.ok) {
         throw new Error(`Canvas returned ${response.status}`);
       }
@@ -476,7 +486,7 @@ export default function App() {
       await importCanvasCalendarText(await response.text(), url);
     } catch (error) {
       console.warn("Canvas calendar import failed.", error);
-      showToast("Could not fetch that Canvas link. Try downloading the .ics file and importing it.");
+      showToast("Could not fetch that link. Try downloading the .ics file and importing it.");
     } finally {
       setCanvasImporting(false);
     }
@@ -491,7 +501,7 @@ export default function App() {
     setCanvasImporting(true);
 
     try {
-      await importCanvasCalendarText(await file.text(), canvasCalendarUrl);
+      await importCanvasCalendarText(await file.text(), canvasCalendarUrl.trim());
     } catch (error) {
       console.warn("Canvas file import failed.", error);
       showToast("Could not import that Canvas calendar file.");
@@ -502,7 +512,7 @@ export default function App() {
   }
 
   function resetAllData() {
-    const confirmed = window.confirm("Reset every task, project, and saved preference?");
+    const confirmed = window.confirm("Reset every task, class, and saved preference?");
     if (!confirmed) {
       return;
     }
@@ -515,103 +525,21 @@ export default function App() {
 
   return (
     <>
-      <div className="ambient ambient-one"></div>
-      <div className="ambient ambient-two"></div>
-
       <div className="app-shell">
-        <aside className="sidebar surface">
-          <div className="brand-block">
-            <p className="eyebrow">Daily Control</p>
-            <h1>Northstar Todo</h1>
-            <p className="brand-copy">A focused desk for capturing tasks fast, sorting them cleanly, and keeping projects under control.</p>
-          </div>
-
-          <section className="summary-grid" aria-label="Task summary">
-            <SummaryCard label="Open" value={stats.openTasks} />
-            <SummaryCard label="Today" value={stats.todayTasks} />
-            <SummaryCard label="Overdue" value={stats.overdueTasks} />
-            <SummaryCard label="Done" value={stats.completedTasks} />
-          </section>
-
-          <nav className="view-list" aria-label="Task views">
-            {Object.entries(VIEW_META)
-              .filter(([viewId]) => viewId !== "project")
-              .map(([viewId, meta]) => (
-                <ViewButton
-                  key={viewId}
-                  active={appState.preferences.view === viewId}
-                  count={viewCounts[viewId]}
-                  description={meta.description}
-                  label={meta.label}
-                  onClick={() => setView(viewId)}
-                />
-              ))}
-          </nav>
-
-          <section className="panel-block">
-            <div className="panel-heading">
-              <div>
-                <p className="panel-kicker">Projects</p>
-                <h2>Organize</h2>
-              </div>
-              <button className="ghost-button" type="button" onClick={openProjectModal}>New</button>
-            </div>
-            <div className="project-list">
-              {appState.projects.map((project) => (
-                <ProjectButton
-                  key={project.id}
-                  active={appState.preferences.view === "project" && appState.preferences.activeProjectId === project.id}
-                  count={projectCounts[project.id] || 0}
-                  onDelete={project.isSystem ? null : () => deleteProject(project.id)}
-                  onSelect={() => selectProject(project.id)}
-                  project={project}
-                />
-              ))}
-            </div>
-          </section>
-
-          <section className="panel-block utility-block">
-            <div className="panel-heading">
-              <div>
-                <p className="panel-kicker">Data</p>
-                <h2>Manage</h2>
-              </div>
-            </div>
-            <div className="utility-actions">
-              <button className="ghost-button full-width" type="button" onClick={exportState}>Export data</button>
-              <button className="ghost-button full-width" type="button" onClick={() => importInputRef.current?.click()}>Import data</button>
-              <button className="ghost-button full-width danger-button" type="button" onClick={resetAllData}>Reset everything</button>
-            </div>
-          </section>
-
-          <section className="panel-block utility-block">
-            <div className="panel-heading">
-              <div>
-                <p className="panel-kicker">Canvas</p>
-                <h2>Calendar</h2>
-              </div>
-            </div>
-            <div className="canvas-import">
-              <label className="input-stack" htmlFor="canvasCalendarUrl">
-                <span>Calendar link</span>
-                <input
-                  id="canvasCalendarUrl"
-                  type="url"
-                  value={canvasCalendarUrl}
-                  onChange={(event) => setCanvasCalendarUrl(event.target.value)}
-                />
-              </label>
-              <div className="utility-actions">
-                <button className="primary-button full-width" type="button" disabled={canvasImporting} onClick={importCanvasFromUrl}>
-                  {canvasImporting ? "Importing..." : "Import link"}
-                </button>
-                <button className="ghost-button full-width" type="button" disabled={canvasImporting} onClick={() => canvasFileInputRef.current?.click()}>
-                  Import .ics file
-                </button>
-              </div>
-            </div>
-          </section>
-        </aside>
+        <AppSidebar
+          onCreateProject={openProjectModal}
+          onDeleteProject={deleteProject}
+          onExport={exportState}
+          onImport={() => importInputRef.current?.click()}
+          onReset={resetAllData}
+          onSelectProject={selectProject}
+          onSetView={setView}
+          preferences={appState.preferences}
+          projectCounts={projectCounts}
+          projects={appState.projects}
+          stats={stats}
+          viewCounts={viewCounts}
+        />
 
         <main className="workspace">
           <header className="workspace-header surface">
@@ -627,7 +555,7 @@ export default function App() {
                 <input
                   id="searchInput"
                   type="search"
-                  placeholder="Search title, notes, or project"
+                  placeholder="Search tasks or classes"
                   value={appState.preferences.search}
                   onChange={(event) => updatePreferences({ search: event.target.value })}
                 />
@@ -650,6 +578,14 @@ export default function App() {
               <button className="primary-button" type="button" onClick={() => openTaskDrawer()}>New task</button>
             </div>
           </header>
+
+          <CanvasSetup
+            canvasCalendarUrl={canvasCalendarUrl}
+            canvasImporting={canvasImporting}
+            onFileImport={() => canvasFileInputRef.current?.click()}
+            onImportUrl={importCanvasFromUrl}
+            onUrlChange={setCanvasCalendarUrl}
+          />
 
           <section className="quick-entry surface">
             <form className="quick-entry-form" onSubmit={handleQuickAdd}>
@@ -710,7 +646,7 @@ export default function App() {
                     ? "No tasks yet. Add one to get started."
                     : stats.openTasks === 0
                       ? "Everything is complete. Clear the board or add the next task."
-                      : `${stats.todayTasks} due today and ${stats.overdueTasks} overdue across ${appState.projects.length} projects.`}
+                      : `${stats.todayTasks} due today and ${stats.overdueTasks} overdue across ${appState.projects.length} classes.`}
                 </p>
               </div>
               <div className="progress-bar" aria-hidden="true">
@@ -829,6 +765,115 @@ export default function App() {
   );
 }
 
+function AppSidebar({
+  onCreateProject,
+  onDeleteProject,
+  onExport,
+  onImport,
+  onReset,
+  onSelectProject,
+  onSetView,
+  preferences,
+  projectCounts,
+  projects,
+  stats,
+  viewCounts
+}) {
+  return (
+    <aside className="sidebar surface">
+      <div className="brand-block">
+        <h1>Northstar</h1>
+      </div>
+
+      <section className="summary-grid" aria-label="Task summary">
+        <SummaryCard label="Open" value={stats.openTasks} />
+        <SummaryCard label="Today" value={stats.todayTasks} />
+        <SummaryCard label="Late" value={stats.overdueTasks} />
+        <SummaryCard label="Done" value={stats.completedTasks} />
+      </section>
+
+      <nav className="view-list" aria-label="Task views">
+        {Object.entries(VIEW_META)
+          .filter(([viewId]) => viewId !== "project")
+          .map(([viewId, meta]) => (
+            <ViewButton
+              key={viewId}
+              active={preferences.view === viewId}
+              count={viewCounts[viewId]}
+              description={meta.description}
+              label={meta.label}
+              onClick={() => onSetView(viewId)}
+            />
+          ))}
+      </nav>
+
+      <section className="panel-block">
+        <div className="panel-heading">
+          <h2>Classes</h2>
+          <button className="ghost-button" type="button" onClick={onCreateProject}>New</button>
+        </div>
+        <div className="project-list">
+          {projects.map((project) => (
+            <ProjectButton
+              key={project.id}
+              active={preferences.view === "project" && preferences.activeProjectId === project.id}
+              count={projectCounts[project.id] || 0}
+              onDelete={project.isSystem ? null : () => onDeleteProject(project.id)}
+              onSelect={() => onSelectProject(project.id)}
+              project={project}
+            />
+          ))}
+        </div>
+      </section>
+
+      <section className="panel-block utility-block">
+        <div className="panel-heading">
+          <h2>Backup</h2>
+        </div>
+        <div className="utility-actions compact-actions">
+          <button className="ghost-button full-width" type="button" onClick={onExport}>Export</button>
+          <button className="ghost-button full-width" type="button" onClick={onImport}>Import</button>
+          <button className="ghost-button full-width danger-button" type="button" onClick={onReset}>Reset</button>
+        </div>
+      </section>
+    </aside>
+  );
+}
+
+function CanvasSetup({ canvasCalendarUrl, canvasImporting, onFileImport, onImportUrl, onUrlChange }) {
+  return (
+    <section className="setup-panel surface">
+      <div className="panel-heading">
+        <div>
+          <p className="panel-kicker">Setup</p>
+          <h3>Canvas calendar</h3>
+          <p className="section-copy">Paste your own calendar feed link, or import a downloaded calendar file.</p>
+        </div>
+      </div>
+      <div className="canvas-import">
+        <label className="input-stack grow" htmlFor="canvasCalendarUrl">
+          <span>Your calendar link</span>
+          <input
+            id="canvasCalendarUrl"
+            type="url"
+            placeholder="https://your-school.instructure.com/feeds/calendars/..."
+            value={canvasCalendarUrl}
+            onChange={(event) => onUrlChange(event.target.value)}
+          />
+        </label>
+        <div className="setup-actions">
+          <button className="primary-button" type="button" disabled={canvasImporting} onClick={onImportUrl}>
+            {canvasImporting ? "Importing..." : "Import"}
+          </button>
+          <button className="ghost-button" type="button" disabled={canvasImporting} onClick={onFileImport}>
+            Use .ics file
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function SummaryCard({ label, value }) {
   return (
     <article className="summary-card">
@@ -850,7 +895,7 @@ function ViewButton({ active, count, description, label, onClick }) {
         <span>{label}</span>
         <span className="count-pill">{count}</span>
       </span>
-      <span className="button-meta">{description}</span>
+      {description ? <span className="button-meta">{description}</span> : null}
     </button>
   );
 }
@@ -871,7 +916,6 @@ function ProjectButton({ active, count, onDelete, onSelect, project }) {
           </span>
           <span className="count-pill">{count}</span>
         </span>
-        <span className="button-meta">{project.isSystem ? "Default landing project." : "Filtered project lane."}</span>
       </button>
       {onDelete ? (
         <button className="ghost-button danger-button" type="button" onClick={onDelete}>Remove</button>
@@ -892,6 +936,7 @@ function FocusCard({ focusTask, onOpenTask, projects }) {
 
   const due = describeDueDate(focusTask.dueDate);
   const project = projects.find((item) => item.id === focusTask.projectId) ?? null;
+  const projectColor = project?.color ?? PROJECT_COLORS[0];
 
   return (
     <div className="focus-card">
@@ -900,7 +945,10 @@ function FocusCard({ focusTask, onOpenTask, projects }) {
       <div className="focus-badges">
         <span className={`badge ${PRIORITY_META[focusTask.priority].className}`}>{PRIORITY_META[focusTask.priority].label} priority</span>
         {due ? <span className={`badge ${due.className}`.trim()}>{due.label}</span> : null}
-        <span className="badge">{project?.name ?? "Inbox"}</span>
+        <span className="badge project-badge">
+          <span className="project-swatch" style={{ background: projectColor }}></span>
+          {project?.name ?? "Inbox"}
+        </span>
       </div>
       <button className="primary-button" type="button" onClick={() => onOpenTask(focusTask.id)}>Open task</button>
     </div>
@@ -910,10 +958,12 @@ function FocusCard({ focusTask, onOpenTask, projects }) {
 function TaskCard({ onDelete, onEdit, onToggle, project, task }) {
   const due = describeDueDate(task.dueDate);
   const opensAssignment = task.source === "canvas" && task.assignmentUrl;
+  const projectColor = project?.color ?? PROJECT_COLORS[0];
 
   return (
     <article
       className={`task-card clickable ${task.completed ? "completed" : ""} ${isOverdue(task) ? "overdue" : ""}`.trim()}
+      style={{ "--task-project-color": projectColor }}
       onClick={() => {
         if (opensAssignment) {
           window.open(task.assignmentUrl, "_blank", "noopener,noreferrer");
@@ -966,7 +1016,10 @@ function TaskCard({ onDelete, onEdit, onToggle, project, task }) {
         <div className="task-meta">
           <span className={`badge ${PRIORITY_META[task.priority].className}`}>{PRIORITY_META[task.priority].label} priority</span>
           {due ? <span className={`badge ${due.className}`.trim()}>{due.label}</span> : null}
-          <span className="badge">{project?.name ?? "Inbox"}</span>
+          <span className="badge project-badge">
+            <span className="project-swatch" style={{ background: projectColor }}></span>
+            {project?.name ?? "Inbox"}
+          </span>
           {opensAssignment ? <span className="badge">Canvas link</span> : null}
           {task.completed && task.completedAt ? <span className="badge">Completed {formatters.shortDate.format(new Date(task.completedAt))}</span> : null}
         </div>
@@ -1040,7 +1093,7 @@ function TaskDrawer({ draft, editingTaskId, onChange, onClose, onDelete, onSubmi
           </div>
 
           <label className="input-stack" htmlFor="taskProject">
-            <span>Project</span>
+            <span>Class</span>
             <select
               id="taskProject"
               value={draft.projectId}
@@ -1075,8 +1128,8 @@ function ProjectModal({ onChange, onClose, onSubmit, projectName }) {
       <form className="modal-card surface" onSubmit={onSubmit}>
         <div className="drawer-header">
           <div>
-            <p className="panel-kicker">Project</p>
-            <h3>Create a new lane</h3>
+            <p className="panel-kicker">Class</p>
+            <h3>Create class</h3>
           </div>
           <button className="ghost-button" type="button" onClick={onClose}>Close</button>
         </div>
@@ -1087,7 +1140,7 @@ function ProjectModal({ onChange, onClose, onSubmit, projectName }) {
             id="projectName"
             autoFocus
             maxLength="40"
-            placeholder="Marketing sprint"
+            placeholder="BIOL 111"
             required
             type="text"
             value={projectName}
@@ -1095,11 +1148,9 @@ function ProjectModal({ onChange, onClose, onSubmit, projectName }) {
           />
         </label>
 
-        <p className="modal-copy">New tasks can be routed into the project immediately. Existing tasks can be moved from the editor.</p>
-
         <div className="drawer-actions">
           <button className="ghost-button" type="button" onClick={onClose}>Cancel</button>
-          <button className="primary-button" type="submit">Create project</button>
+          <button className="primary-button" type="submit">Create class</button>
         </div>
       </form>
     </section>
@@ -1108,7 +1159,7 @@ function ProjectModal({ onChange, onClose, onSubmit, projectName }) {
 
 function loadState() {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(STORAGE_KEY) ?? window.localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!raw) {
       return buildDefaultState();
     }
@@ -1117,6 +1168,15 @@ function loadState() {
   } catch (error) {
     console.warn("Could not load saved state.", error);
     return buildDefaultState();
+  }
+}
+
+function loadCanvasCalendarUrl() {
+  try {
+    return window.localStorage.getItem(CANVAS_URL_STORAGE_KEY) ?? "";
+  } catch (error) {
+    console.warn("Could not load saved Canvas calendar link.", error);
+    return "";
   }
 }
 
@@ -1235,6 +1295,7 @@ function eventsToCanvasTasks(events, sourceUrl) {
       const description = event.DESCRIPTION?.value.trim() ?? "";
       const location = event.LOCATION?.value.trim() ?? "";
       const assignmentUrl = getAssignmentUrl(event, sourceUrl);
+      const canvasClassName = getCanvasClassName(event, title, description, location);
       const notes = [description || (assignmentUrl ? `Assignment link: ${assignmentUrl}` : ""), location]
         .filter(Boolean)
         .join("\n\n");
@@ -1246,7 +1307,8 @@ function eventsToCanvasTasks(events, sourceUrl) {
         title,
         notes,
         dueDate,
-        priority: "medium"
+        priority: "medium",
+        canvasClassName
       };
     })
     .filter(Boolean);
@@ -1285,12 +1347,6 @@ function dateKeyFromIcsValue(value) {
   return `${match[1]}-${match[2]}-${match[3]}`;
 }
 
-function getCanvasFetchUrl(url) {
-  return url === DEFAULT_CANVAS_CALENDAR_URL && window.location.hostname !== "canvas.tamu.edu"
-    ? LOCAL_CANVAS_FEED_PATH
-    : url;
-}
-
 function getAssignmentUrl(event, sourceUrl) {
   const candidates = [
     event.URL?.value,
@@ -1318,8 +1374,129 @@ function extractFirstUrl(value) {
   return match ? match[0] : "";
 }
 
+function getCanvasClassName(event, title, description, location) {
+  const candidates = [
+    ...splitClassCandidates(event.CATEGORIES?.value),
+    ...splitClassCandidates(event["X-WR-CALNAME"]?.value),
+    extractLabeledClassName(description),
+    extractLabeledClassName(location),
+    extractBracketedClassName(title),
+    extractPrefixedClassName(title),
+    location
+  ];
+
+  for (const candidate of candidates) {
+    const className = normalizeClassName(candidate);
+    if (className) {
+      return className;
+    }
+  }
+
+  return "";
+}
+
+function splitClassCandidates(value) {
+  if (!value) {
+    return [];
+  }
+
+  return value
+    .split(/[,;|]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function extractLabeledClassName(value) {
+  if (!value) {
+    return "";
+  }
+
+  const match = value.match(/(?:course|class|calendar|context)\s*(?:name)?\s*[:=-]\s*([^\n\r]+)/i);
+  return match ? match[1] : "";
+}
+
+function extractBracketedClassName(title) {
+  const match = title.match(/\[([^\]]+)\]\s*$/);
+  return match ? match[1] : "";
+}
+
+function extractPrefixedClassName(title) {
+  const match = title.match(/^([A-Z]{2,}(?:\s|-)?\d{3,}[A-Z0-9\s-]*|[A-Z]{2,}\s+\d{3,}\s+[^:~-]{2,60})\s*[:~-]/);
+  return match ? match[1] : "";
+}
+
+function normalizeClassName(value) {
+  if (!value) {
+    return "";
+  }
+
+  const className = value
+    .replace(/https?:\/\/\S+/gi, "")
+    .replace(/\s+/g, " ")
+    .replace(/^calendar\s*[:=-]\s*/i, "")
+    .trim()
+    .replace(/[.,;:-]+$/g, "")
+    .trim();
+
+  if (!className || className.length > 80) {
+    return "";
+  }
+
+  const genericNames = new Set(["assignment", "assignments", "canvas", "calendar", "course", "event", "events", "inbox", "to do", "todo"]);
+  if (genericNames.has(className.toLowerCase())) {
+    return "";
+  }
+
+  return className;
+}
+
+function ensureCanvasClassProjects(projects, canvasTasks, createdAt) {
+  const nextProjects = [...projects];
+  const projectIdByClass = new Map();
+
+  nextProjects.forEach((project) => {
+    projectIdByClass.set(project.name.trim().toLowerCase(), project.id);
+  });
+
+  canvasTasks.forEach((task) => {
+    const className = normalizeClassName(task.canvasClassName);
+    if (!className) {
+      return;
+    }
+
+    const key = className.toLowerCase();
+    if (projectIdByClass.has(key)) {
+      return;
+    }
+
+    const nextProject = {
+      id: uniqueId("project"),
+      name: className,
+      color: PROJECT_COLORS[nextProjects.length % PROJECT_COLORS.length],
+      isSystem: false,
+      createdAt,
+      source: "canvas",
+      externalId: `${CANVAS_CLASS_PROJECT_PREFIX}${key}`
+    };
+
+    nextProjects.push(nextProject);
+    projectIdByClass.set(key, nextProject.id);
+  });
+
+  return {
+    projects: nextProjects,
+    projectIdByClass
+  };
+}
+
+function getCanvasTaskProjectId(task, projectIdByClass) {
+  const className = normalizeClassName(task.canvasClassName);
+  return className ? projectIdByClass.get(className.toLowerCase()) ?? INBOX_PROJECT_ID : INBOX_PROJECT_ID;
+}
+
 function mergeCanvasTasks(state, canvasTasks) {
   const now = new Date().toISOString();
+  const canvasProjectState = ensureCanvasClassProjects(state.projects, canvasTasks, now);
   const importedTaskById = new Map(canvasTasks.map((task) => [task.externalId, task]));
   const importedIds = new Set(canvasTasks.map((task) => task.externalId));
   const updatedTasks = state.tasks.map((task) => {
@@ -1338,9 +1515,10 @@ function mergeCanvasTasks(state, canvasTasks) {
       title: importedTask.title,
       notes: importedTask.notes,
       dueDate: importedTask.dueDate,
-      projectId: INBOX_PROJECT_ID,
+      projectId: getCanvasTaskProjectId(importedTask, canvasProjectState.projectIdByClass),
       source: importedTask.source,
       assignmentUrl: importedTask.assignmentUrl,
+      canvasClassName: importedTask.canvasClassName,
       updatedAt: now
     };
   });
@@ -1354,18 +1532,20 @@ function mergeCanvasTasks(state, canvasTasks) {
       notes: task.notes,
       dueDate: task.dueDate,
       priority: task.priority,
-      projectId: INBOX_PROJECT_ID,
+      projectId: getCanvasTaskProjectId(task, canvasProjectState.projectIdByClass),
       completed: false,
       createdAt: now,
       updatedAt: now,
       completedAt: "",
       source: task.source,
       assignmentUrl: task.assignmentUrl,
-      externalId: task.externalId
+      externalId: task.externalId,
+      canvasClassName: task.canvasClassName
     }));
 
   return {
     ...state,
+    projects: canvasProjectState.projects,
     tasks: [...updatedTasks, ...newTasks],
     preferences: {
       ...state.preferences,
@@ -1451,7 +1631,8 @@ function sanitizeTask(task, validProjectIds, usedTaskIds) {
     completedAt: Boolean(task.completed) && typeof task.completedAt === "string" ? task.completedAt : "",
     source: typeof task.source === "string" ? task.source : "",
     assignmentUrl: typeof task.assignmentUrl === "string" ? task.assignmentUrl : "",
-    externalId: typeof task.externalId === "string" ? task.externalId : ""
+    externalId: typeof task.externalId === "string" ? task.externalId : "",
+    canvasClassName: typeof task.canvasClassName === "string" ? task.canvasClassName.trim() : ""
   };
 }
 
@@ -1508,7 +1689,7 @@ function matchesSearch(task, query, projects) {
   }
 
   const project = projects.find((item) => item.id === task.projectId) ?? null;
-  const haystack = [task.title, task.notes, project?.name ?? ""].join(" ").toLowerCase();
+  const haystack = [task.title, task.notes, task.canvasClassName, project?.name ?? ""].join(" ").toLowerCase();
   return haystack.includes(query);
 }
 
@@ -1594,8 +1775,8 @@ function getActiveViewMeta(preferences, projects) {
 
   const project = projects.find((item) => item.id === preferences.activeProjectId) ?? null;
   return {
-    label: project ? project.name : "Project",
-    description: project ? `Tasks assigned to ${project.name}.` : VIEW_META.project.description
+    label: project ? project.name : "Class",
+    description: project ? `Tasks in ${project.name}.` : VIEW_META.project.description
   };
 }
 
@@ -1641,8 +1822,8 @@ function getEmptyStateCopy(preferences, projects) {
     case "project": {
       const project = projects.find((item) => item.id === preferences.activeProjectId) ?? null;
       return {
-        title: project ? `No tasks in ${project.name}` : "No tasks in this project",
-        copy: "Add a task directly into this lane or move one here from the editor."
+        title: project ? `No tasks in ${project.name}` : "No tasks in this class",
+        copy: "Add a task or import Canvas assignments."
       };
     }
     case "all":
